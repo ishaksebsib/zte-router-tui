@@ -109,15 +109,21 @@ impl Client {
         }
         // One field broke the batch. Find it and leave it out from now on.
         let mut all = Map::new();
+        let mut broken = Vec::new();
         for name in wanted {
             match self.read_batch(&[name]) {
                 Ok(fields) => all.extend(fields),
                 Err(Error::NoData) => {
-                    self.broken_fields.insert(name.to_owned());
+                    broken.push(name.to_owned());
                 }
                 Err(e) => return Err(e),
             }
         }
+        if all.is_empty() {
+            // The router itself is not ready, so no field is to blame.
+            return Err(Error::NoData);
+        }
+        self.broken_fields.extend(broken);
         Ok(all)
     }
 
@@ -169,7 +175,12 @@ impl Client {
         ])?;
         match text(&answer, "result").as_str() {
             "0" | "4" => {
-                self.exchange_key()?;
+                self.broken_fields.clear();
+                match self.exchange_key() {
+                    // Without a key only the Wi-Fi password is out of reach.
+                    Ok(()) | Err(Error::NoData | Error::Refused(_)) => {}
+                    Err(e) => return Err(e),
+                }
                 Ok(Login::Ok)
             }
             "1" | "3" => {
@@ -219,8 +230,13 @@ impl Client {
         result
     }
 
-    pub fn is_signed_in(&mut self) -> Result<bool> {
-        Ok(text(&self.read("loginfo")?, "loginfo") == "ok")
+    /// Whether we are signed in, or `None` while the router cannot sign anyone in yet.
+    pub fn is_ready(&mut self) -> Result<Option<bool>> {
+        if text(&self.read("loginfo")?, "loginfo") == "ok" {
+            return Ok(Some(true));
+        }
+        let can_sign_in = !text(&self.read("LD")?, "LD").is_empty();
+        Ok(can_sign_in.then_some(false))
     }
 
     /// The reply the router holds right now, which may belong to an earlier request.

@@ -39,6 +39,23 @@ struct Expected {
     polls_left: u32,
 }
 
+/// Where the password of a sign-in comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Typed,
+    Keychain,
+    /// The password that worked earlier in this run.
+    Renewal,
+}
+
+/// What to do with the monthly limit when writing the data settings.
+#[derive(Clone, Copy)]
+enum Limit {
+    Off,
+    Gigabytes(u32),
+    Unchanged,
+}
+
 struct Lost {
     next_try: Instant,
     delay: u64,
@@ -111,7 +128,7 @@ impl Worker {
             Some(password) => {
                 self.password_saved = true;
                 self.send(Event::SigningIn { saved: true });
-                self.sign_in(password);
+                self.sign_in(password, Source::Keychain);
             }
             None => self.send(Event::NeedPassword),
         }
@@ -166,7 +183,7 @@ impl Worker {
 
     // ───────── session ─────────
 
-    fn sign_in(&mut self, password: String) {
+    fn sign_in(&mut self, password: String, source: Source) {
         match self.client.login(&password) {
             Ok(Login::Ok) => {
                 self.password = Some(password);
@@ -177,10 +194,17 @@ impl Worker {
                 self.poll();
             }
             Ok(Login::WrongPassword { tries_left }) => {
+                // Trying a stale saved password at every start would lock the router.
+                if self.password_saved && source != Source::Typed {
+                    self.password_saved = keychain::delete(&self.account).is_err();
+                }
                 self.sign_in_failed(SignInError::WrongPassword { tries_left });
             }
             Ok(Login::Locked { seconds }) => self.sign_in_failed(SignInError::Locked { seconds }),
             Ok(Login::Other(why)) => self.sign_in_failed(SignInError::Other(why)),
+            Err(Error::Unreachable) if source == Source::Renewal => {
+                self.wait_for_retry(RETRY_FIRST, None);
+            }
             Err(Error::Unreachable) => {
                 // Kept so that `Retry` can use it.
                 self.password = Some(password);
@@ -192,6 +216,7 @@ impl Worker {
     }
 
     fn sign_in_failed(&mut self, error: SignInError) {
+        self.fail_ussd("The router ended the session before a reply came.");
         self.phase = Phase::SignedOut;
         self.password = None;
         self.send(Event::SignInFailed(error));
@@ -221,7 +246,7 @@ impl Worker {
         };
         self.renewed_at = Some(now);
         self.send(Event::Expired { renewing: true });
-        self.sign_in(password);
+        self.sign_in(password, Source::Renewal);
     }
 
     // ───────── losing and finding the router ─────────
@@ -237,11 +262,11 @@ impl Worker {
             self.next_poll = Instant::now() + LIVE_EVERY;
             return;
         }
-        self.fail_ussd("The link to the router dropped before a reply came.");
         self.wait_for_retry(RETRY_FIRST, cause);
     }
 
     fn wait_for_retry(&mut self, delay: u64, cause: Option<Action>) {
+        self.fail_ussd("The link to the router dropped before a reply came.");
         self.send(Event::Lost {
             retry_in: delay,
             cause: cause.clone(),
@@ -259,16 +284,17 @@ impl Worker {
         };
         let (delay, cause) = (lost.delay, lost.cause.clone());
         self.send(Event::Retrying);
-        match self.client.is_signed_in() {
-            Err(Error::Unreachable) => {
-                self.wait_for_retry((delay * 2).min(RETRY_MAX), cause);
-            }
-            signed_in => {
+        match self.client.is_ready() {
+            // While it starts, the router answers with errors before it can sign anyone in.
+            Err(_) | Ok(None) => self.wait_for_retry((delay * 2).min(RETRY_MAX), cause),
+            Ok(Some(signed_in)) => {
                 self.go_online();
                 self.send(Event::Back);
-                if matches!(signed_in, Ok(true)) {
+                if signed_in {
                     self.poll();
                 } else {
+                    // A session lost with the connection was not taken by someone else.
+                    self.renewed_at = None;
                     self.renew_session();
                 }
             }
@@ -308,7 +334,7 @@ impl Worker {
             let settings = self.client.read_many(SETTING_FIELDS)?;
             apply_settings(&mut self.state, &settings);
             self.read_wifi()?;
-            let stations = self.client.read("station_list")?;
+            let stations = self.optional("station_list")?;
             let names = self.optional("hostNameList")?;
             let me = self.optional("user_ip_addr")?;
             // The router often leaves its answer empty, so ask our own network stack too.
@@ -329,9 +355,9 @@ impl Worker {
     }
 
     fn read_wifi(&mut self) -> Result<()> {
-        let switch = self.client.read("queryWiFiModuleSwitch")?;
+        let switch = self.optional("queryWiFiModuleSwitch")?;
         self.state.wifi_on = text(&switch, "WiFiModuleSwitch") == "1";
-        let list = self.client.read("queryAccessPointInfo")?;
+        let list = self.optional("queryAccessPointInfo")?;
         let main: Vec<&Fields> = objects(&list, "ResponseList")
             .into_iter()
             .filter(|ap| text(ap, "AccessPointIndex") == "0")
@@ -376,10 +402,6 @@ impl Worker {
             }
         }
         self.expected = still_waiting;
-        // A change that has landed no longer explains a later loss of contact.
-        if self.expected.is_empty() && !matches!(self.cause, Some((Action::Restart, _))) {
-            self.cause = None;
-        }
     }
 
     // ───────── commands ─────────
@@ -388,8 +410,7 @@ impl Worker {
         match command {
             Command::SignIn { password, remember } => {
                 self.send(Event::SigningIn { saved: false });
-                self.password_saved = false;
-                self.sign_in(password);
+                self.sign_in(password, Source::Typed);
                 if remember && matches!(self.phase, Phase::Online) {
                     self.save_password(true);
                 }
@@ -401,7 +422,8 @@ impl Worker {
                         self.send(Event::SigningIn {
                             saved: self.password_saved,
                         });
-                        self.sign_in(password);
+                        // Reported as typed: it has not been wrong yet, so nothing is stale.
+                        self.sign_in(password, Source::Typed);
                     } else {
                         self.send(Event::NeedPassword);
                     }
@@ -487,9 +509,15 @@ impl Worker {
                 self.ussd_sent_at = Some(sent_at);
                 self.next_ussd_poll = Instant::now() + USSD_EVERY;
             }
-            Err(e) => self.send(Event::Ussd(UssdEvent::Failed {
-                why: format!("The code was not sent. {e}"),
-            })),
+            Err(e) => {
+                // A lost answer says nothing about whether the request got through.
+                let why = if matches!(e, Error::Unreachable) {
+                    "The router did not answer, so this may or may not have been sent.".into()
+                } else {
+                    format!("Nothing was sent. {e}")
+                };
+                self.send(Event::Ussd(UssdEvent::Failed { why }));
+            }
         }
     }
 
@@ -553,7 +581,11 @@ impl Worker {
                         self.renewed_at = Some(Instant::now());
                         job(&mut self.client)
                     }
-                    _ => Err(Error::SessionEnded),
+                    _ => {
+                        // Never spend a second try on a password that stopped working.
+                        self.password = None;
+                        Err(Error::SessionEnded)
+                    }
                 }
             }
             result => result,
@@ -614,7 +646,8 @@ impl Worker {
             }
             Command::SetDataLimit(limit) => {
                 let warn = self.state.warn_percent;
-                let result = self.write_data_limit(limit, warn);
+                let wanted = limit.map_or(Limit::Off, Limit::Gigabytes);
+                let result = self.write_data_limit(wanted, warn);
                 self.report(
                     Action::DataLimit(limit),
                     result,
@@ -623,14 +656,14 @@ impl Worker {
             }
             Command::SetDataWarning(percent) => {
                 let action = Action::DataWarning(percent);
-                let Some(limit) = self.state.limit_gb else {
+                if self.state.limit_gb.is_none() {
                     self.send(Event::Failed {
                         action,
                         why: "Set a monthly limit first. The warning is a share of it.".into(),
                     });
                     return;
-                };
-                let result = self.write_data_limit(Some(limit.round().max(1.0) as u32), percent);
+                }
+                let result = self.write_data_limit(Limit::Unchanged, percent);
                 self.report(
                     action,
                     result,
@@ -705,12 +738,13 @@ impl Worker {
     }
 
     /// The router replaces all of these together, so the ones we do not show are read and sent back.
-    fn write_data_limit(&mut self, limit: Option<u32>, warn: u8) -> Result<()> {
+    fn write_data_limit(&mut self, limit: Limit, warn: u8) -> Result<()> {
         self.with_session(|client| {
             let now = client.read_many(&[
                 "flux_auto_clear_flow_data_switch",
                 "flux_clear_date",
                 "flux_limited_disconnect",
+                "flux_data_volume_limit_size",
             ])?;
             let or = |key: &str, fallback: &str| {
                 let value = text(&now, key);
@@ -723,19 +757,23 @@ impl Worker {
             let auto_clear = or("flux_auto_clear_flow_data_switch", "off");
             let clear_date = or("flux_clear_date", "1");
             let disconnect = or("flux_limited_disconnect", "0");
-            let size = format!("{}_1024", limit.unwrap_or_default());
+            let size = match limit {
+                Limit::Gigabytes(gb) => format!("{gb}_1024"),
+                Limit::Off | Limit::Unchanged => text(&now, "flux_data_volume_limit_size"),
+            };
+            let limited = !matches!(limit, Limit::Off);
             let warn = warn.clamp(1, 100).to_string();
             let mut params = vec![
                 (
                     "flux_data_volume_limit_switch",
-                    if limit.is_some() { "1" } else { "0" },
+                    if limited { "1" } else { "0" },
                 ),
                 ("flux_auto_clear_flow_data_switch", auto_clear.as_str()),
                 ("flux_clear_date", clear_date.as_str()),
                 ("flux_limited_disconnect", disconnect.as_str()),
                 ("notify_deviceui_enable", "0"),
             ];
-            if limit.is_some() {
+            if limited {
                 params.extend([
                     ("flux_data_volume_limit_unit", "data"),
                     ("flux_data_volume_limit_size", size.as_str()),
@@ -776,6 +814,11 @@ impl Worker {
         let name = name.map_or_else(|| self.state.wifi_name.clone(), str::to_owned);
         let auth = text(&ap.fields, "AuthMode");
         let open = auth == "OPEN";
+        if open && password.is_some() {
+            return Err(Error::Refused(
+                "This Wi-Fi is open. Turn on its security on the router's web page first.".into(),
+            ));
+        }
         let password = match (password, open) {
             (_, true) => String::new(),
             (Some(new), false) => new.to_owned(),
@@ -812,7 +855,11 @@ impl Worker {
                 Some(cipher) => cipher
                     .encrypt_b64(&password)
                     .map_err(|e| Error::Refused(e.to_string()))?,
-                None => return Err(Error::SessionEnded),
+                None => {
+                    return Err(Error::Refused(
+                        "This router does not offer the encryption that Wi-Fi changes need.".into(),
+                    ));
+                }
             };
             if !open {
                 params.push(("Password", sealed.as_str()));

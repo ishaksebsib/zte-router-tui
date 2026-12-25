@@ -31,10 +31,14 @@ struct Fake {
     logins: u32,
     /// Accept connections but never answer, like a router that is gone.
     down: bool,
+    /// Answer every read with HTTP 500, like a router that is still starting.
+    starting: bool,
     ussd: Vec<(Duration, i64, Option<Value>)>,
     ussd_started: Instant,
     ussd_stored: Option<Value>,
     laptop_ip: String,
+    password: String,
+    auth: String,
 }
 
 fn private_key() -> &'static RsaPrivateKey {
@@ -71,10 +75,13 @@ impl Fake {
             writes: Vec::new(),
             logins: 0,
             down: false,
+            starting: false,
             ussd: Vec::new(),
             ussd_started: Instant::now(),
             ussd_stored: None,
             laptop_ip: "192.168.0.10".into(),
+            password: PASSWORD.into(),
+            auth: "WPA2PSKWPA3PSK".into(),
         }
     }
 
@@ -84,6 +91,9 @@ impl Fake {
 
     /// `None` is HTTP 500.
     fn read(&mut self, query: &Form) -> Option<Value> {
+        if self.starting {
+            return None;
+        }
         let cmd = query["cmd"].as_str();
         let elapsed = self.ussd_started.elapsed();
         let step = self
@@ -121,7 +131,7 @@ impl Fake {
                 let ap = |chip: &str, on: &str| {
                     json!({
                     "ChipIndex": chip, "AccessPointIndex": "0", "AccessPointSwitchStatus": on,
-                    "SSID": self.field("ssid"), "AuthMode": "WPA2PSKWPA3PSK", "Password": sealed,
+                    "SSID": self.field("ssid"), "AuthMode": self.auth, "Password": sealed,
                     "ApMaxStationNumber": 16, "ApBroadcastDisabled": "0"})
                 };
                 json!({"ResponseList": [ap("0", "0"), ap("1", "1")]})
@@ -159,7 +169,7 @@ impl Fake {
         let goform = form["goformId"].clone();
         if goform == "LOGIN" {
             self.logins += 1;
-            if form["password"] == login_hash(PASSWORD, LD) {
+            if form["password"] == login_hash(&self.password, LD) {
                 self.signed_in = true;
                 self.tries_left = 5;
                 return Some(json!({"result": 0}));
@@ -689,7 +699,21 @@ fn restart_loses_the_router_and_finds_it_again() {
         fake.down = false;
         fake.signed_in = false;
         fake.cipher = None;
+        fake.starting = true;
     }
+    // Errors while it starts are neither "back" nor a failed sign-in.
+    let event = rig.wait(|e| !matches!(e, Event::Retrying | Event::State(_)));
+    assert!(
+        matches!(
+            event,
+            Event::Lost {
+                cause: Some(Action::Restart),
+                ..
+            }
+        ),
+        "{event:?}"
+    );
+    rig.fake().starting = false;
     rig.wait(|e| matches!(e, Event::Back));
     rig.wait(|e| matches!(e, Event::SignedIn { .. }));
     // Encrypted fields work again with the new key.
@@ -788,4 +812,68 @@ fn this_computer_is_found_when_the_router_does_not_say() {
     rig.sign_in(PASSWORD);
     let s = rig.state(|_| true);
     assert!(s.devices.iter().any(|d| d.is_me && d.name == "Laptop"));
+}
+
+#[test]
+fn a_renamed_wifi_explains_the_lost_link() {
+    let rig = Rig::signed_in();
+    rig.send(Command::SetWifiName("New".into()));
+    rig.done(Action::WifiName("New".into()));
+    rig.state(|_| true);
+    rig.fake().down = true;
+    let event = rig.wait(|e| matches!(e, Event::Lost { .. }));
+    assert!(matches!(
+        event,
+        Event::Lost {
+            cause: Some(Action::WifiName(_)),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn changing_the_warning_keeps_an_odd_limit() {
+    let rig = Rig::new();
+    {
+        let mut fake = rig.fake();
+        for (key, value) in [("switch", "1"), ("size", "2_512")] {
+            let key = format!("flux_data_volume_limit_{key}");
+            fake.fields.insert(key, json!(value));
+        }
+    }
+    rig.sign_in(PASSWORD);
+    assert_eq!(rig.state(|_| true).limit_gb, Some(1.0));
+    rig.send(Command::SetDataWarning(60));
+    rig.done(Action::DataWarning(60));
+    let form = rig.last_write("DATA_LIMIT_SETTING");
+    assert_eq!(form["flux_data_volume_limit_size"], "2_512");
+}
+
+#[test]
+fn a_password_changed_elsewhere_costs_one_try() {
+    let rig = Rig::signed_in();
+    {
+        let mut fake = rig.fake();
+        fake.signed_in = false;
+        fake.password = "changed".into();
+    }
+    rig.send(Command::SetBatteryProtection(true));
+    rig.wait(|e| {
+        matches!(
+            e,
+            Event::SignInFailed(_) | Event::Expired { renewing: false }
+        )
+    });
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(rig.fake().logins, 2);
+}
+
+#[test]
+fn an_open_wifi_does_not_take_a_password() {
+    let rig = Rig::new();
+    rig.fake().auth = "OPEN".into();
+    rig.sign_in(PASSWORD);
+    rig.state(|_| true);
+    rig.send(Command::SetWifiPassword("long enough".into()));
+    assert!(rig.failed().contains("open"));
 }
