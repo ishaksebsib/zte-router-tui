@@ -10,6 +10,9 @@ mod text;
 mod theme;
 mod ussd;
 
+#[cfg(test)]
+mod tests;
+
 use std::{
     io,
     sync::mpsc::{Receiver, TryRecvError},
