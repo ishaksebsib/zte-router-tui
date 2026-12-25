@@ -47,7 +47,7 @@ const COMMANDS: [Entry; 20] = [
     }),
     ("dark", "Dark colours", |a| a.options.theme = Theme::Dark),
     ("sign-out", "Sign out", |a| a.run(2, 3)),
-    ("quit", "Leave Longwire", |a| a.quit = true),
+    ("quit", "Leave ZTE TUI", |a| a.quit = true),
 ];
 
 fn step_of(code: KeyCode) -> isize {
@@ -811,7 +811,7 @@ impl App {
                     lines: vec![
                         "Everything goes offline for a minute or two, this computer included."
                             .into(),
-                        "Longwire waits and reconnects by itself.".into(),
+                        "ZTE TUI waits and reconnects by itself.".into(),
                     ],
                     yes: "Restart",
                     cuts: &[1, 2, 3],

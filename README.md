@@ -1,4 +1,4 @@
-# Longwire
+# ZTE TUI
 
 A terminal control panel for the ZTE U30 Pro 5G router.
 
@@ -33,7 +33,7 @@ Try it without a router:
 cargo run --release -- --demo
 ```
 
-`longwire --help` lists every option, such as `--host`, `--theme light` and `--no-motion`. The terminal needs at least
+`zte-tui --help` lists every option, such as `--host`, `--theme light` and `--no-motion`. The terminal needs at least
 80 by 24 characters.
 
 ## Keys
@@ -55,11 +55,11 @@ Arrow keys and the mouse work too.
 ## Good to know
 
 - Your password stays in memory unless you choose to save it in the system keychain. Five wrong tries lock the router's
-  sign-in for a while, so Longwire never repeats a password that was refused.
-- The router's own web page uses plain HTTP, so Longwire has to as well.
+  sign-in for a while, so ZTE TUI never repeats a password that was refused.
+- The router's own web page uses plain HTTP, so ZTE TUI has to as well.
 - Changing the Wi-Fi name or password, or turning Wi-Fi off, disconnects you if you are on that Wi-Fi.
 - Blocking the computer you are using is refused.
-- Some codes buy things. Longwire sends nothing until you press Enter on it or click a menu option.
+- Some codes buy things. ZTE TUI sends nothing until you press Enter on it or click a menu option.
 
 ## How it is built
 
@@ -68,7 +68,7 @@ Arrow keys and the mouse work too.
 - `src/demo.rs`: a pretend router.
 - `src/contract.rs`: the messages between them.
 - `docs/`: the router's HTTP API, worked out from its web page and a real U30 Pro.
-- `design/c/index.html`: the interactive prototype the screen follows.
+- `design/c/index.html`: the interactive prototype the screen follows, under its first name, Longwire.
 
 ```sh
 cargo test
@@ -82,4 +82,4 @@ unchanged:
 ZTE_PASSWORD=... cargo test live -- --ignored --nocapture
 ```
 
-Longwire is not made or endorsed by ZTE.
+ZTE TUI is not made or endorsed by ZTE.

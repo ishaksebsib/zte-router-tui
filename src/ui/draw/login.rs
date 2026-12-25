@@ -8,8 +8,8 @@ impl App {
         const W: i32 = 66;
         let x = (c.w - W) / 2;
         let top = ((c.h - 20) / 2).max(1);
-        c.big(x, top, "LONGWIRE", Ink::Live);
-        c.put(x + 34, top + 2, "for the U30 Pro", Ink::Dim);
+        c.big(x, top, "ZTE TUI", Ink::Live);
+        c.put(x + 26, top + 2, "for the U30 Pro", Ink::Dim);
 
         let y = top + 6;
         let end = x + W - 8;

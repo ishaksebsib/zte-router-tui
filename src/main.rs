@@ -42,18 +42,18 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Request::Version) => {
-            println!("longwire {}", env!("CARGO_PKG_VERSION"));
+            println!("zte-tui {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Err(problem) => {
-            eprintln!("{problem}\nTry longwire --help");
+            eprintln!("{problem}\nTry zte-tui --help");
             return ExitCode::from(2);
         }
     };
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Longwire could not use this terminal: {error}");
+            eprintln!("ZTE TUI could not use this terminal: {error}");
             ExitCode::FAILURE
         }
     }
@@ -95,7 +95,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Request, String> {
                 }
                 parsed.demo = Some(scene);
             }
-            _ => return Err(format!("Longwire does not know {arg}")),
+            _ => return Err(format!("ZTE TUI does not know {arg}")),
         }
     }
     Ok(Request::Run(parsed))
@@ -112,9 +112,9 @@ fn with_scheme(host: &str) -> String {
 
 fn print_help() {
     println!(
-        "Longwire, a control panel for the ZTE U30 Pro router
+        "ZTE TUI, a control panel for the ZTE U30 Pro router
 
-Usage: longwire [options]
+Usage: zte-tui [options]
 
   --host <url>             router address, {} if left out
   --theme dark|light|16    colours, 16 uses the terminal's own palette

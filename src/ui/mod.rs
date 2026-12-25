@@ -1,4 +1,4 @@
-//! The Longwire screen: a line from the carrier to your devices, and everything hanging off it.
+//! The ZTE TUI screen: a line from the carrier to your devices, and everything hanging off it.
 
 mod app;
 mod canvas;

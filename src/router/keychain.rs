@@ -2,7 +2,7 @@
 
 use keyring::{Entry, Error};
 
-const SERVICE: &str = "longwire";
+const SERVICE: &str = "zte-tui";
 
 pub fn load(account: &str) -> Option<String> {
     Entry::new(SERVICE, account).ok()?.get_password().ok()

@@ -1116,7 +1116,7 @@ fn resizing_to_a_tiny_window_explains_itself_and_recovers() {
     }
     s.terminal.backend_mut().resize(64, 20);
     s.draw();
-    s.shows("longwire needs 80 by 24");
+    s.shows("ZTE TUI needs 80 by 24");
     s.shows("This window is 64 by 20");
     s.keys("2\n");
     s.sent_nothing();

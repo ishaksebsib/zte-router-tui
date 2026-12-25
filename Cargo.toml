@@ -1,11 +1,11 @@
 [package]
-name = "zte-router-tui"
+name = "zte-tui"
 version = "0.1.0"
-description = "Longwire: a terminal control panel for the ZTE U30 Pro router"
+description = "ZTE TUI: a terminal control panel for the ZTE U30 Pro router"
 edition = "2024"
 
 [[bin]]
-name = "longwire"
+name = "zte-tui"
 path = "src/main.rs"
 
 [dependencies]

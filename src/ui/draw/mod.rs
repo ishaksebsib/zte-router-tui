@@ -101,7 +101,7 @@ impl App {
         if self.is_too_small() {
             let size = format!("This window is {} by {}", c.w, c.h);
             let middle = |text: &str| ((c.w - text.len() as i32) / 2).max(0);
-            let first = "longwire needs 80 by 24";
+            let first = "ZTE TUI needs 80 by 24";
             let (x1, x2) = (middle(first), middle(&size));
             c.bold(x1, c.h / 2 - 1, first, Ink::Live);
             c.put(x2, c.h / 2, &size, Ink::Dim);
@@ -135,9 +135,9 @@ impl App {
     fn draw_title(&self, c: &mut Canvas) {
         let x = c.stop_x(0);
         let end = c.w - x;
-        c.bold(x, 0, "longwire", Ink::Live);
+        c.bold(x, 0, "ZTE TUI", Ink::Live);
         let model = self.router.as_ref().map_or("", |r| &r.model);
-        c.put(x + 10, 0, &clip(model, 16), Ink::Dim);
+        c.put(x + 9, 0, &clip(model, 16), Ink::Dim);
         match &self.link {
             Link::Lost { since, .. } => {
                 let seconds = self.now.duration_since(*since).as_secs();
@@ -575,8 +575,8 @@ fn operator(router: &RouterState) -> &str {
 fn draw_help(c: &mut Canvas) {
     let x = c.stop_x(0);
     let second = if c.is_wide() { 62 } else { 42 };
-    c.bold(x, 0, "longwire", Ink::Live);
-    c.put(x + 10, 0, "keys", Ink::Dim);
+    c.bold(x, 0, "ZTE TUI", Ink::Live);
+    c.put(x + 9, 0, "keys", Ink::Dim);
     let mut column = |x: i32, mut y: i32, title: &str, rows: &[(&str, &str)]| {
         c.bold(x, y, title, Ink::Live);
         for (key, does) in rows {

@@ -881,11 +881,11 @@ impl App {
                  Connect another way, such as a USB cable."
                 .into(),
             Some(Action::WifiName(name)) => format!(
-                "Wi-Fi is now “{}”. Join it on this computer and Longwire carries on.",
+                "Wi-Fi is now “{}”. Join it on this computer and ZTE TUI carries on.",
                 text::clean_line(&name)
             ),
             Some(Action::WifiPassword) => format!(
-                "The Wi-Fi password changed. Rejoin “{}” with the new one and Longwire carries on.",
+                "The Wi-Fi password changed. Rejoin “{}” with the new one and ZTE TUI carries on.",
                 self.router.as_ref().map_or("", |r| &r.wifi_name)
             ),
             _ => "It stopped answering. It may be off, out of range, or this computer may have \

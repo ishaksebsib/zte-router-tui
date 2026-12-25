@@ -32,7 +32,7 @@ pub(super) fn draw_switch(c: &mut Canvas, x: i32, y: i32, on: bool) {
 fn mode_note(mode: Option<NetworkMode>) -> &'static str {
     match mode {
         Some(mode) => mode_help(mode),
-        None => "The router is in a mode that Longwire does not offer",
+        None => "The router is in a mode that ZTE TUI does not offer",
     }
 }
 
@@ -257,10 +257,10 @@ impl App {
             Item::Protect => "Holding at about 80% wears the battery less. Useful when the router \
                  stays plugged in."
                 .into(),
-            Item::Restart => "Everything goes offline for a minute or two. Longwire waits and \
+            Item::Restart => "Everything goes offline for a minute or two. ZTE TUI waits and \
                  reconnects."
                 .into(),
-            Item::SavePassword => "Keeps the router password in your system keychain, so Longwire \
+            Item::SavePassword => "Keeps the router password in your system keychain, so ZTE TUI \
                  can sign you back in by itself."
                 .into(),
             Item::SignOut => "Ends the session. The router keeps running.".into(),
@@ -375,7 +375,7 @@ impl App {
         }
     }
 
-    /// The router keeps no battery history, so this grows for as long as Longwire is open.
+    /// The router keeps no battery history, so this grows for as long as ZTE TUI is open.
     fn draw_battery_history(&self, c: &mut Canvas, x: i32) {
         const SHORTEST: usize = 600 / BATTERY_STEP as usize;
         let known = self.battery.len();
@@ -383,11 +383,11 @@ impl App {
         let title = if full {
             "Charge over the last 3 hours"
         } else {
-            "Charge since Longwire opened"
+            "Charge since ZTE TUI opened"
         };
         c.bold(x, 20, title, Ink::Fg);
         if known * (BATTERY_STEP as usize) < 60 {
-            let text = "Fills in while Longwire stays open.";
+            let text = "Fills in while ZTE TUI stays open.";
             c.put(x + 32, 20, text, Ink::Dim);
         }
         let span = known.clamp(SHORTEST, BATTERY_KEEP);
