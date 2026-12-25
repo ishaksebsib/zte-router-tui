@@ -88,6 +88,8 @@ pub struct Ussd {
     pub since: Instant,
     /// The request is held back until the last session is closed.
     pub held: bool,
+    /// The last answer went out together with all earlier ones, as one code.
+    in_one_code: bool,
     /// What is typed but not sent.
     pub draft: String,
     pub log: Vec<LogEntry>,
@@ -110,6 +112,7 @@ impl Ussd {
             at: String::new(),
             since: now,
             held: false,
+            in_one_code: false,
             draft: String::new(),
             log: Vec::new(),
             scroll: 0,
@@ -168,6 +171,15 @@ impl Ussd {
                     .any(|word| word == "pin"))
     }
 
+    /// Whether a reply is a menu from before the one that was answered. Then the service followed only
+    /// the start of the code.
+    fn stopped_early(&self, reply: &str) -> bool {
+        // Newest first. The first entry is the menu that was answered: seeing that one again can just
+        // mean that the answer was wrong.
+        let earlier = self.log.iter().take(self.path.len()).skip(1);
+        self.in_one_code && earlier.into_iter().any(|entry| entry.text == reply)
+    }
+
     fn archive(&mut self) {
         if matches!(self.phase, Phase::Idle | Phase::Waiting) {
             return;
@@ -189,6 +201,7 @@ impl Ussd {
         self.scroll = 0;
         self.stale = false;
         self.held = false;
+        self.in_one_code = false;
         self.since = now;
     }
 
@@ -360,16 +373,26 @@ impl App {
         let (phase, reply) = match event {
             UssdEvent::Held(held) => {
                 self.ussd.held = held;
+                self.ussd.in_one_code = !held && !self.ussd.path.is_empty();
                 self.ussd.since = self.now;
                 return;
             }
             UssdEvent::Reply { text, needs_answer } => {
-                let phase = if needs_answer {
-                    Phase::Asking
+                let reply = text::clean(&text).trim_end().to_owned();
+                if self.ussd.stopped_early(&reply) {
+                    // Its menu would look like the next step, so do not leave it open.
+                    self.ussd.closing = Some(self.now);
+                    self.send(Command::UssdCancel);
+                    let why = "This service does not take all choices in one code. It went back to an \
+                               earlier menu and ignored the rest, most likely also your last \
+                               answer.\nThe router cannot send that answer in any other way, so this \
+                               step needs a phone.";
+                    (Phase::Failed, why.into())
+                } else if needs_answer {
+                    (Phase::Asking, reply)
                 } else {
-                    Phase::Final
-                };
-                (phase, text::clean(&text).trim_end().to_owned())
+                    (Phase::Final, reply)
+                }
             }
             UssdEvent::Rejected => (
                 Phase::Rejected,

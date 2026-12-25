@@ -112,7 +112,11 @@ two characters is USSD, the rest is a phone number. By the same rule `10` to `19
 seems to send answers down this path instead of Android's path for USSD answers, which has no such rule.
 
 **Way around it:** put the whole path in one code. `*100#`, then `0`, `1` and `4321`, becomes `*100*0*1*4321#`. Tested live
-up to a PIN screen, not with a PIN. The service has to support it.
+with a PIN as the last answer.
+
+Not every service follows the whole code. One menu, which seems to come from another system, answered every longer code
+with its own first page and ignored the rest. So compare the reply with the earlier menus: if it is one of them, the last
+answer was probably not used, and it cannot be sent through the router.
 
 Close the open session first and wait until it is really closed (step 5). Otherwise the code lands in the open menu as an
 answer, and on a PIN screen it could count as a wrong PIN.

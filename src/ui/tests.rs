@@ -765,6 +765,44 @@ fn a_pin_is_never_shown() {
 }
 
 #[test]
+fn a_service_that_ignores_the_rest_of_a_code_is_noticed() {
+    let mut s = Screen::signed_in();
+    s.keys("*100#\n");
+    s.command();
+    for (reply, answer) in [
+        ("Shop\n1. Data", "1"),
+        ("Size\n1. Big", "1"),
+        ("Enter PIN", "4321"),
+    ] {
+        s.reply(reply, true);
+        s.keys(answer);
+        s.keys("\n");
+        s.sent(Command::UssdAnswer(answer.into()));
+    }
+    s.event(Event::Ussd(UssdEvent::Held(true)));
+    s.event(Event::Ussd(UssdEvent::Held(false)));
+    s.reply("Shop\n1. Data", true);
+    s.sent(Command::UssdCancel);
+    s.shows("This service does not take all choices in one code.");
+    s.hides("needs an answer");
+}
+
+#[test]
+fn the_same_menu_again_after_one_code_is_a_normal_reply() {
+    let mut s = Screen::signed_in();
+    s.keys("*100#\n");
+    s.command();
+    s.reply("Amount?", true);
+    s.keys("500\n");
+    s.command();
+    s.event(Event::Ussd(UssdEvent::Held(true)));
+    s.event(Event::Ussd(UssdEvent::Held(false)));
+    s.reply("Amount?", true);
+    s.sent_nothing();
+    s.shows("needs an answer");
+}
+
+#[test]
 fn an_old_reply_never_looks_like_the_current_one() {
     let mut s = Screen::signed_in();
     s.keys("*101#\n");
