@@ -752,6 +752,12 @@ fn a_pin_is_never_shown() {
     s.keys("\n");
     s.sent(Command::UssdAnswer("4321".into()));
     s.hides("4321");
+    s.event(Event::Ussd(UssdEvent::Held(true)));
+    s.shows("Not sent yet: *100# › ••••");
+    s.shows("out as one code");
+    s.hides("4321");
+    s.event(Event::Ussd(UssdEvent::Held(false)));
+    s.shows("Waiting for a reply to *100# › ••••");
     s.reply("Sent.", false);
     s.shows("*100# › ••••");
     s.keys("e");
@@ -771,7 +777,7 @@ fn an_old_reply_never_looks_like_the_current_one() {
     s.command();
     s.shows("Waiting for a reply to *102#");
     s.event(Event::Ussd(UssdEvent::NoReply));
-    s.shows("Nothing came back in 14 seconds.");
+    s.shows("Nothing came back in 30 seconds.");
     s.shows("*102#");
 }
 

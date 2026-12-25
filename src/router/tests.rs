@@ -234,6 +234,12 @@ impl Fake {
                             (ms(500), 16, Some(utf16_reply("Done", 0))),
                         ]
                     }
+                    (Some("*100*777#"), _) => {
+                        vec![
+                            (ms(0), 15, None),
+                            (ms(500), 16, Some(utf16_reply("Long", 0))),
+                        ]
+                    }
                     (Some("*108#"), _) => vec![(ms(0), 15, None), (ms(12_000), 16, None)],
                     (Some(_), _) => vec![(ms(0), 15, None), (ms(600), 4, None)],
                     _ => vec![(ms(0), 13, None)],
@@ -335,7 +341,10 @@ impl Rig {
                 thread::spawn(move || serve(stream, &fake));
             }
         });
-        let (backend, handle) = super::start(&host);
+        let (backend, handle) = super::start_with(&host, |worker| {
+            worker.closing_min = Duration::from_secs(1);
+            worker.hold_max = Duration::from_secs(4);
+        });
         let rig = Self {
             fake,
             backend,
@@ -370,7 +379,11 @@ impl Rig {
 
     /// Waits for a matching event and returns it, skipping others.
     fn wait(&self, wanted: impl Fn(&Event) -> bool) -> Event {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        self.wait_for(Duration::from_secs(40), wanted)
+    }
+
+    fn wait_for(&self, limit: Duration, wanted: impl Fn(&Event) -> bool) -> Event {
+        let deadline = Instant::now() + limit;
         let mut seen = Vec::new();
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
             let Ok(event) = self.backend.events.recv_timeout(left) else {
@@ -515,6 +528,85 @@ fn ussd_menu_answer_and_repeat() {
     let form = rig.last_write("USSD_PROCESS");
     assert_eq!(form["USSD_operator"], "ussd_reply");
     assert!(!form.contains_key("USSD_send_number"));
+}
+
+/// The codes and answers that reached the router, in order.
+fn ussd_writes(rig: &Rig) -> Vec<String> {
+    let fake = rig.fake();
+    let sent = fake.writes.iter().filter(|(id, _)| id == "USSD_PROCESS");
+    sent.map(|(_, form)| {
+        let value = form
+            .get("USSD_send_number")
+            .or(form.get("USSD_reply_number"));
+        value.unwrap_or(&form["USSD_operator"]).clone()
+    })
+    .collect()
+}
+
+fn set_network(rig: &Rig, kind: &str) {
+    rig.fake().fields.insert("network_type".into(), json!(kind));
+}
+
+#[test]
+fn an_answer_the_router_would_lose_goes_out_as_one_code() {
+    let rig = Rig::signed_in();
+    rig.send(Command::UssdSend("*100#".into()));
+    rig.ussd();
+    set_network(&rig, "HSPA+");
+    rig.send(Command::UssdAnswer("777".into()));
+    assert_eq!(rig.ussd(), UssdEvent::Held(true));
+    std::thread::sleep(Duration::from_millis(2200));
+    // The old session is still open, so nothing may go out yet.
+    assert_eq!(ussd_writes(&rig), ["*100#", "ussd_cancel"]);
+    set_network(&rig, "LTE");
+    assert_eq!(rig.ussd(), UssdEvent::Held(false));
+    assert_eq!(
+        rig.ussd(),
+        UssdEvent::Reply {
+            text: "Long".into(),
+            needs_answer: false
+        }
+    );
+    assert_eq!(ussd_writes(&rig), ["*100#", "ussd_cancel", "*100*777#"]);
+}
+
+#[test]
+fn nothing_is_sent_into_a_session_that_does_not_close() {
+    let rig = Rig::signed_in();
+    rig.send(Command::UssdSend("*100#".into()));
+    rig.ussd();
+    set_network(&rig, "HSPA+");
+    rig.send(Command::UssdAnswer("777".into()));
+    assert_eq!(rig.ussd(), UssdEvent::Held(true));
+    assert!(matches!(rig.ussd(), UssdEvent::Failed { .. }));
+    assert_eq!(ussd_writes(&rig), ["*100#", "ussd_cancel"]);
+}
+
+#[test]
+fn a_new_code_waits_for_a_cancelled_session_and_can_be_cancelled() {
+    let rig = Rig::signed_in();
+    rig.send(Command::UssdSend("*100#".into()));
+    rig.ussd();
+    set_network(&rig, "HSPA+");
+    rig.send(Command::UssdCancel);
+    assert_eq!(rig.ussd(), UssdEvent::Cancelled);
+    rig.send(Command::UssdSend("*101#".into()));
+    assert_eq!(rig.ussd(), UssdEvent::Held(true));
+    rig.send(Command::UssdCancel);
+    assert_eq!(rig.ussd(), UssdEvent::Cancelled);
+    set_network(&rig, "LTE");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(ussd_writes(&rig), ["*100#", "ussd_cancel"]);
+}
+
+#[test]
+fn an_answer_that_cannot_be_sent_is_not_lost_silently() {
+    let rig = Rig::signed_in();
+    rig.send(Command::UssdSend("*100#".into()));
+    rig.ussd();
+    rig.send(Command::UssdAnswer("yes".into()));
+    assert!(matches!(rig.ussd(), UssdEvent::Failed { .. }));
+    assert_eq!(ussd_writes(&rig), ["*100#", "ussd_cancel"]);
 }
 
 #[test]
@@ -741,11 +833,7 @@ fn an_unreachable_router_can_be_retried() {
     rig.wait(|e| matches!(e, Event::SignedIn { .. }));
 }
 
-/// Talks to a real router: `ZTE_PASSWORD=... cargo test live -- --ignored --nocapture`.
-/// Reads, sends one harmless code, and writes two settings back with the values they already have.
-#[test]
-#[ignore = "needs a real router and its password"]
-fn live_router() {
+fn live_rig() -> Rig {
     let password = std::env::var("ZTE_PASSWORD").expect("set ZTE_PASSWORD");
     let host = std::env::var("ZTE_HOST").unwrap_or_else(|_| super::DEFAULT_HOST.into());
     let (backend, handle) = super::start(&host);
@@ -757,6 +845,41 @@ fn live_router() {
     rig.wait(|e| matches!(e, Event::NeedPassword | Event::SigningIn { saved: true }));
     rig.sign_in(&password);
     rig.wait(|e| matches!(e, Event::SignedIn { .. }));
+    rig
+}
+
+/// Sends a code and answers from outside to a real router, to test menus without naming a service here:
+/// `ZTE_PASSWORD=... ZTE_USSD="*100# 777" cargo test live_menu -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a real router, its password and a code with a menu"]
+fn live_menu() {
+    let steps = std::env::var("ZTE_USSD").expect("set ZTE_USSD");
+    let rig = live_rig();
+    let start = Instant::now();
+    for (i, step) in steps.split_whitespace().enumerate() {
+        rig.send(if i == 0 {
+            Command::UssdSend(step.into())
+        } else {
+            Command::UssdAnswer(step.into())
+        });
+        loop {
+            let event = rig.wait_for(Duration::from_secs(200), |e| matches!(e, Event::Ussd(_)));
+            println!("{:.0?} {step}: {event:?}", start.elapsed());
+            if !matches!(event, Event::Ussd(UssdEvent::Held(_))) {
+                break;
+            }
+        }
+    }
+    rig.send(Command::UssdCancel);
+    rig.ussd();
+}
+
+/// Talks to a real router: `ZTE_PASSWORD=... cargo test live -- --ignored --nocapture`.
+/// Reads, sends one harmless code, and writes two settings back with the values they already have.
+#[test]
+#[ignore = "needs a real router and its password"]
+fn live_router() {
+    let rig = live_rig();
     let s = rig.state(|_| true);
     println!(
         "network {} ({}), {} bars, {:?} dBm, data {:?}, mode {:?}",

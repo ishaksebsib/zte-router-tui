@@ -1,5 +1,5 @@
 use super::{super::field::Field, *};
-use crate::contract::{USSD_TIMEOUT_SECS, is_ussd_code};
+use crate::contract::{USSD_HOLD_SECS, USSD_TIMEOUT_SECS, is_ussd_code};
 
 const REPLY_Y: i32 = 10;
 
@@ -57,13 +57,35 @@ impl App {
             }
             Phase::Waiting => {
                 let seconds = self.now.duration_since(self.ussd.since).as_secs_f64();
-                let limit = USSD_TIMEOUT_SECS as f64;
+                let limit = if self.ussd.held {
+                    USSD_HOLD_SECS
+                } else {
+                    USSD_TIMEOUT_SECS
+                } as f64;
                 let title = clip(&self.ussd.title(), w as usize - 24);
-                let text = format!("Waiting for a reply to {title}");
+                let text = if self.ussd.held {
+                    format!("Not sent yet: {title}")
+                } else {
+                    format!("Waiting for a reply to {title}")
+                };
                 c.bold(x, REPLY_Y, &text, Ink::Live);
                 c.meter(x, REPLY_Y + 2, 40, seconds / limit, None, Ink::Live);
                 let text = format!("{:.1} of {limit:.0} s", seconds.min(limit));
                 c.put(x + 42, REPLY_Y + 2, &text, Ink::Dim);
+                if self.ussd.held {
+                    let why = if self.ussd.path.is_empty() {
+                        ""
+                    } else {
+                        "The router loses longer answers, so all your choices will go out as one \
+                         code. "
+                    };
+                    let text = format!(
+                        "{why}First the last session has to close, or this would land in it. That \
+                         usually takes up to a minute."
+                    );
+                    c.paragraph(x, REPLY_Y + 4, w.min(62), 5, &text, Ink::Dim);
+                    return self.finish_codes(c, x);
+                }
                 let text = if seconds < 5.0 {
                     "Replies usually take 2 to 3 seconds."
                 } else {
@@ -73,6 +95,10 @@ impl App {
             }
             _ => self.draw_reply(c, x, w),
         }
+        self.finish_codes(c, x);
+    }
+
+    fn finish_codes(&self, c: &mut Canvas, x: i32) {
         self.draw_earlier(c, x);
         self.draw_path(c, &[7], Some(0));
     }
@@ -87,7 +113,8 @@ impl App {
         let secret = ussd.wants_secret();
         if ussd.phase == Phase::Waiting {
             let sent = ussd.path.last().unwrap_or(&ussd.code);
-            let text = format!("sent {}", clip(sent, w as usize - 16));
+            let verb = if ussd.held { "holding" } else { "sent" };
+            let text = format!("{verb} {}", clip(sent, w as usize - 16));
             c.put(x + 9, 7, &text, Ink::Dim);
         } else if let Some(field) = field {
             c.field(x + 8, 7, w - 9, field, true, Ink::Raise);

@@ -115,9 +115,12 @@ pub enum SignInError {
     Other(String),
 }
 
-/// How a USSD request ended. Exactly one is sent per `UssdSend` or `UssdAnswer`.
+/// How a USSD request ended. Exactly one is sent per `UssdSend` or `UssdAnswer`, apart from `Held`,
+/// which may come before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UssdEvent {
+    /// `true`: the request waits until the network has closed the last session. `false`: it was sent.
+    Held(bool),
     /// `needs_answer` is true when the network keeps the session open for a reply.
     Reply {
         text: String,
@@ -133,7 +136,10 @@ pub enum UssdEvent {
     },
 }
 
-pub const USSD_TIMEOUT_SECS: u64 = 14;
+/// A service that has to do something first, such as a payment, answers more slowly than a menu.
+pub const USSD_TIMEOUT_SECS: u64 = 30;
+/// How long a request may be held back before it is given up. Seen live: about a minute.
+pub const USSD_HOLD_SECS: u64 = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkMode {

@@ -86,6 +86,8 @@ pub struct Ussd {
     pub text: String,
     pub at: String,
     pub since: Instant,
+    /// The request is held back until the last session is closed.
+    pub held: bool,
     /// What is typed but not sent.
     pub draft: String,
     pub log: Vec<LogEntry>,
@@ -107,6 +109,7 @@ impl Ussd {
             text: String::new(),
             at: String::new(),
             since: now,
+            held: false,
             draft: String::new(),
             log: Vec::new(),
             scroll: 0,
@@ -185,6 +188,7 @@ impl Ussd {
         self.draft.clear();
         self.scroll = 0;
         self.stale = false;
+        self.held = false;
         self.since = now;
     }
 
@@ -318,8 +322,9 @@ impl App {
         self.ussd.archive();
         self.field = None;
         let at = self.clock();
-        self.ussd
-            .land(Phase::Cancelled, "You ended this session.".into(), at);
+        let text = "You ended this session.\nThe network can take a minute to close it. A new code \
+                    waits for that.";
+        self.ussd.land(Phase::Cancelled, text.into(), at);
         self.say_for("Session ended", Tone::Info, 3);
     }
 
@@ -353,6 +358,11 @@ impl App {
             return;
         }
         let (phase, reply) = match event {
+            UssdEvent::Held(held) => {
+                self.ussd.held = held;
+                self.ussd.since = self.now;
+                return;
+            }
             UssdEvent::Reply { text, needs_answer } => {
                 let phase = if needs_answer {
                     Phase::Asking

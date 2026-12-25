@@ -9,15 +9,24 @@ use super::parse::{
     AccessList, Fields, LIVE_FIELDS, SETTING_FIELDS, apply_live, apply_settings, mode_to_router,
     objects, parse_devices, text,
 };
-use super::ussd::Pending;
+use super::ussd::{Pending, extend_code, is_delivered};
 use crate::contract::{
-    Action, Command, Event, MobileData, RouterState, SignInError, UssdEvent, is_ussd_code,
+    Action, Command, Event, MobileData, RouterState, SignInError, USSD_HOLD_SECS, UssdEvent,
+    is_ussd_code,
 };
 
 const LIVE_EVERY: Duration = Duration::from_secs(1);
 /// Settings, Wi-Fi and devices change rarely, so they are read on every fourth live poll.
 const SLOW_EVERY: u32 = 4;
 const USSD_EVERY: Duration = Duration::from_millis(400);
+/// A cancel does not close the session on the network at once. A code sent before that lands in the
+/// old menu as an answer, and on a PIN screen it could count as a wrong PIN. The router uses 3G for a
+/// session and goes back to 4G or 5G when it is over, but reports the change late.
+const CLOSING_MIN: Duration = Duration::from_secs(15);
+/// After this long an old session is assumed to be over even if the router stays on 3G. Longer than
+/// `HOLD_MAX`, so an answer that was turned into a code never relies on it.
+const CLOSING_MAX: Duration = Duration::from_secs(300);
+const HOLD_MAX: Duration = Duration::from_secs(USSD_HOLD_SECS);
 const RETRY_FIRST: u64 = 3;
 const RETRY_MAX: u64 = 10;
 /// Failed polls in a row before the router counts as lost.
@@ -54,6 +63,14 @@ enum Limit {
     Off,
     Gigabytes(u32),
     Unchanged,
+}
+
+/// A code that waits for the last session to close.
+struct Held {
+    code: String,
+    since: Instant,
+    /// 4G or 5G was already seen in the check before.
+    seen_back: bool,
 }
 
 struct Lost {
@@ -94,6 +111,15 @@ pub struct Worker {
     ussd: Option<Pending>,
     /// The network is waiting for an answer to a menu.
     open_menu: bool,
+    /// The code that leads to the current menu in one go. `None` if there is no such code.
+    /// It can hold a PIN, so it is dropped with the session.
+    route: Option<String>,
+    held: Option<Held>,
+    /// When we left a session that the network may still keep open.
+    left_open_at: Option<Instant>,
+    /// [`CLOSING_MIN`] and [`HOLD_MAX`], shorter in tests.
+    pub(super) closing_min: Duration,
+    pub(super) hold_max: Duration,
     ussd_sent_at: Option<Instant>,
     next_ussd_poll: Instant,
 }
@@ -118,6 +144,11 @@ impl Worker {
             expected: Vec::new(),
             ussd: None,
             open_menu: false,
+            route: None,
+            held: None,
+            left_open_at: None,
+            closing_min: CLOSING_MIN,
+            hold_max: HOLD_MAX,
             ussd_sent_at: None,
             next_ussd_poll: now,
         }
@@ -155,7 +186,9 @@ impl Worker {
         let next = match &self.phase {
             Phase::SignedOut => return Duration::from_secs(3600),
             Phase::Lost(lost) => lost.next_try,
-            Phase::Online if self.ussd.is_some() => self.next_poll.min(self.next_ussd_poll),
+            Phase::Online if self.ussd.is_some() || self.held.is_some() => {
+                self.next_poll.min(self.next_ussd_poll)
+            }
             Phase::Online => self.next_poll,
         };
         next.saturating_duration_since(Instant::now())
@@ -173,6 +206,8 @@ impl Worker {
             Phase::Online => {
                 if self.ussd.is_some() && now >= self.next_ussd_poll {
                     self.poll_ussd();
+                } else if self.held.is_some() && now >= self.next_ussd_poll {
+                    self.check_held();
                 }
                 if now >= self.next_poll && matches!(self.phase, Phase::Online) {
                     self.poll();
@@ -431,9 +466,8 @@ impl Worker {
                 Phase::Online => self.next_poll = Instant::now(),
             },
             Command::SignOut => {
-                if self.ussd.take().is_some() || std::mem::take(&mut self.open_menu) {
-                    let _ = self.cancel_ussd_on_router();
-                }
+                self.held = None;
+                self.leave_session();
                 let _ = self.client.logout();
                 self.password = None;
                 self.expected.clear();
@@ -444,7 +478,7 @@ impl Worker {
             Command::SavePassword(save) => self.save_password(save),
             Command::UssdSend(code) => {
                 if is_ussd_code(&code) {
-                    self.start_ussd("ussd_send", "USSD_send_number", &code);
+                    self.send_code(code);
                 } else {
                     self.send(Event::Ussd(UssdEvent::Failed {
                         why: "A code starts with * or # and ends with #.".into(),
@@ -452,13 +486,12 @@ impl Worker {
                 }
             }
             Command::UssdAnswer(answer) => {
-                self.start_ussd("ussd_reply", "USSD_reply_number", &answer);
+                self.answer(&answer);
             }
             Command::UssdCancel => {
-                self.ussd = None;
-                // The person has moved on, so a failed cancel is not worth an error.
-                let _ = self.cancel_ussd_on_router();
-                self.open_menu = false;
+                if self.held.take().is_none() {
+                    self.leave_session();
+                }
                 self.send(Event::Ussd(UssdEvent::Cancelled));
             }
             Command::Quit => {}
@@ -484,12 +517,105 @@ impl Worker {
 
     // ───────── USSD ─────────
 
-    fn start_ussd(&mut self, operator: &str, field: &str, value: &str) {
-        if self.ussd.is_some() {
-            // The screen does not offer this; answering twice would confuse the network.
+    fn send_code(&mut self, code: String) {
+        if self.ussd.is_some() || self.held.is_some() {
+            // The screen does not offer this; two requests at once would confuse the network.
             return;
         }
-        self.open_menu = false;
+        if self
+            .left_open_at
+            .is_some_and(|left| left.elapsed() < CLOSING_MAX)
+        {
+            self.hold(code);
+        } else {
+            self.dial(code);
+        }
+    }
+
+    fn dial(&mut self, code: String) {
+        self.left_open_at = None;
+        self.route = Some(code.clone());
+        self.start_ussd("ussd_send", "USSD_send_number", &code);
+    }
+
+    fn answer(&mut self, answer: &str) {
+        if self.ussd.is_some() || self.held.is_some() {
+            return;
+        }
+        let route = self.route.take();
+        let longer = route.and_then(|code| extend_code(&code, answer));
+        if is_delivered(answer) {
+            self.route = longer;
+            self.start_ussd("ussd_reply", "USSD_reply_number", answer);
+            return;
+        }
+        // The router would lose this answer, so go there again with everything in one code.
+        self.leave_session();
+        match longer {
+            Some(code) => self.hold(code),
+            None => self.send(Event::Ussd(UssdEvent::Failed {
+                why: "Nothing was sent. This router only passes on longer answers when they are \
+                      digits."
+                    .into(),
+            })),
+        }
+    }
+
+    /// Ends the session as far as we can. The network may keep it open for a while.
+    fn leave_session(&mut self) {
+        self.route = None;
+        let was_open = std::mem::take(&mut self.open_menu);
+        if self.ussd.take().is_some() || was_open {
+            // The person has moved on, so a failed cancel is not worth an error.
+            let _ = self.cancel_ussd_on_router();
+            self.left_open_at = Some(Instant::now());
+        }
+    }
+
+    fn hold(&mut self, code: String) {
+        self.held = Some(Held {
+            code,
+            since: Instant::now(),
+            seen_back: false,
+        });
+        self.next_ussd_poll = Instant::now() + LIVE_EVERY;
+        self.send(Event::Ussd(UssdEvent::Held(true)));
+    }
+
+    /// Sends the held code once the last session is over, or gives it up.
+    fn check_held(&mut self) {
+        self.next_ussd_poll = Instant::now() + LIVE_EVERY;
+        let is_back = self.with_session(|client| {
+            let live = client.read_many(LIVE_FIELDS)?;
+            let mut now = RouterState::default();
+            apply_live(&mut now, &live);
+            Ok(now.network.starts_with(['4', '5']))
+        });
+        let is_back = is_back.unwrap_or(false);
+        let closing = self.left_open_at.map_or(CLOSING_MAX, |left| left.elapsed());
+        let Some(held) = &mut self.held else {
+            return;
+        };
+        let is_over = closing >= self.closing_min && is_back && held.seen_back;
+        held.seen_back = is_back;
+        if is_over || closing >= CLOSING_MAX {
+            if let Some(held) = self.held.take() {
+                self.send(Event::Ussd(UssdEvent::Held(false)));
+                self.dial(held.code);
+            }
+        } else if held.since.elapsed() >= self.hold_max {
+            self.held = None;
+            self.send(Event::Ussd(UssdEvent::Failed {
+                why: "Nothing was sent. The last session is still open on the network, and would \
+                      have taken this as an answer. Try again in a few minutes, or restart the \
+                      router."
+                    .into(),
+            }));
+        }
+    }
+
+    fn start_ussd(&mut self, operator: &str, field: &str, value: &str) {
+        let was_open = std::mem::take(&mut self.open_menu);
         let result = self.with_session(|client| {
             let before = client.stored_ussd_reply()?;
             let sent_at = Instant::now();
@@ -510,6 +636,10 @@ impl Worker {
                 self.next_ussd_poll = Instant::now() + USSD_EVERY;
             }
             Err(e) => {
+                self.route = None;
+                if was_open || matches!(e, Error::Unreachable) {
+                    self.left_open_at = Some(Instant::now());
+                }
                 // A lost answer says nothing about whether the request got through.
                 let why = if matches!(e, Error::Unreachable) {
                     "The router did not answer, so this may or may not have been sent.".into()
@@ -548,14 +678,23 @@ impl Worker {
             );
             if event == UssdEvent::NoReply {
                 let _ = self.cancel_ussd_on_router();
+                self.left_open_at = Some(Instant::now());
+            }
+            if !self.open_menu {
+                self.route = None;
             }
             self.send(Event::Ussd(event));
         }
     }
 
     fn fail_ussd(&mut self, why: &str) {
-        self.open_menu = false;
-        if self.ussd.take().is_some() {
+        self.route = None;
+        let was_open = std::mem::take(&mut self.open_menu);
+        let was_waiting = self.ussd.take().is_some();
+        if was_open || was_waiting {
+            self.left_open_at = Some(Instant::now());
+        }
+        if self.held.take().is_some() || was_waiting {
             self.send(Event::Ussd(UssdEvent::Failed { why: why.into() }));
         }
     }

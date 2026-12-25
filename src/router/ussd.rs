@@ -13,9 +13,31 @@ const FLAG_CANCELLED: i64 = 13;
 const FLAG_WAITING: i64 = 15;
 const FLAG_READY: i64 = 16;
 
+/// What fits in one USSD message.
+const LONGEST_CODE: usize = 182;
+
 const GIVE_UP: Duration = Duration::from_secs(USSD_TIMEOUT_SECS);
 /// When, after a send, the router's timer may raise the ready flag. Measured at about 12 s.
 const TIMER_WINDOW: std::ops::Range<Duration> = Duration::from_secs(11)..Duration::from_secs(14);
+
+/// Whether the router passes this menu answer on. It treats answers like dialled text, by Android's
+/// rule for short codes: anything longer than two characters, or two digits starting with 1, is taken
+/// for a phone number and silently lost. A `#` at the end gets it through, but stays part of it.
+pub fn is_delivered(answer: &str) -> bool {
+    match answer.chars().count() {
+        0 | 1 => true,
+        2 => !answer.starts_with('1'),
+        _ => answer.ends_with('#'),
+    }
+}
+
+/// The code that leads straight to where `answer` leads: `*100#` and `2` become `*100*2#`.
+/// `None` if the answer cannot be part of a code.
+pub fn extend_code(code: &str, answer: &str) -> Option<String> {
+    let digits = !answer.is_empty() && answer.bytes().all(|b| b.is_ascii_digit());
+    let longer = format!("{}*{answer}#", code.strip_suffix('#')?);
+    (digits && longer.len() <= LONGEST_CODE).then_some(longer)
+}
 
 /// `ussd_data_info` as the router returned it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +179,29 @@ mod tests {
     }
 
     #[test]
+    fn answers_the_router_loses_are_known() {
+        for good in ["0", "1", "00", "99", "55", "777#"] {
+            assert!(is_delivered(good), "{good}");
+        }
+        for lost in ["10", "19", "777", "8888"] {
+            assert!(!is_delivered(lost), "{lost}");
+        }
+    }
+
+    #[test]
+    fn answers_become_part_of_the_code() {
+        assert_eq!(extend_code("*100#", "0").as_deref(), Some("*100*0#"));
+        assert_eq!(
+            extend_code("*100*0#", "4321").as_deref(),
+            Some("*100*0*4321#")
+        );
+        for bad in ["", "yes", "1#", "1*2"] {
+            assert_eq!(extend_code("*100#", bad), None, "{bad}");
+        }
+        assert_eq!(extend_code("*100#", &"1".repeat(180)), None);
+    }
+
+    #[test]
     fn decodes_the_reply_seen_live() {
         let live = "00430061006C006C002000770061006900740069006E0067000A00530065007200760069006300650020006800610073";
         assert_eq!(raw(live).text(), "Call waiting\nService has");
@@ -200,10 +245,7 @@ mod tests {
         let old = || Some(raw("0041"));
         assert_eq!(p.judge(15, old(), sent + secs(1)), None);
         assert_eq!(p.judge(16, old(), sent + secs(12)), None);
-        assert_eq!(
-            p.judge(16, old(), sent + secs(14)),
-            Some(UssdEvent::NoReply)
-        );
+        assert_eq!(p.judge(16, old(), sent + GIVE_UP), Some(UssdEvent::NoReply));
     }
 
     #[test]
@@ -238,7 +280,7 @@ mod tests {
     fn ready_without_data_waits_and_then_gives_up() {
         let (mut p, sent) = pending(None);
         assert_eq!(p.judge(16, None, sent + secs(5)), None);
-        assert_eq!(p.judge(16, None, sent + secs(14)), Some(UssdEvent::NoReply));
+        assert_eq!(p.judge(16, None, sent + GIVE_UP), Some(UssdEvent::NoReply));
         assert_eq!(p.judge(4, None, sent + secs(1)), Some(UssdEvent::Rejected));
     }
 }
