@@ -19,6 +19,7 @@
         let
           systems = [
             "x86_64-linux"
+            "aarch64-linux"
             "aarch64-darwin"
           ];
         in
@@ -33,6 +34,19 @@
         );
     in
     {
+      packages = forAllSystems (pkgs: {
+        default = pkgs.callPackage ./nix/package.nix { };
+      });
+
+      overlays.default = final: _: {
+        zte-tui = final.callPackage ./nix/package.nix { };
+      };
+
+      # Building the package also runs the tests.
+      checks = forAllSystems (pkgs: {
+        package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      });
+
       devShells = forAllSystems (
         pkgs:
         let
@@ -49,6 +63,11 @@
             packages = [
               toolchain
               pkgs.rust-analyzer
+            ]
+            # For the Linux keychain.
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.pkg-config
+              pkgs.dbus
             ];
 
             env.RUST_SRC_PATH = "${toolchain}/lib/rustlib/src/rust/library";
