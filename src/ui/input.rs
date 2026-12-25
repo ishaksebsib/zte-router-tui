@@ -231,6 +231,8 @@ impl App {
             KeyCode::BackTab => return self.tab_in_field(id, -1),
             KeyCode::Up => return self.vertical_in_field(id, -1),
             KeyCode::Down => return self.vertical_in_field(id, 1),
+            KeyCode::PageUp if id == FieldId::Ussd => return self.scroll_reply(-6),
+            KeyCode::PageDown if id == FieldId::Ussd => return self.scroll_reply(6),
             KeyCode::Left => return field.left(),
             KeyCode::Right => return field.right(),
             KeyCode::Home => return field.home(),
@@ -628,8 +630,7 @@ impl App {
                 }
             }
             KeyCode::Enter | KeyCode::Char('i') if self.guard() => {
-                let ready = self.ussd.phase == Phase::Asking && !self.ussd.draft.is_empty();
-                if ready && code == KeyCode::Enter {
+                if code == KeyCode::Enter && self.ussd.picked().is_some() {
                     self.submit_ussd();
                 } else {
                     self.dial(None);

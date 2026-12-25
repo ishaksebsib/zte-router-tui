@@ -146,6 +146,15 @@ impl Ussd {
             .collect()
     }
 
+    /// The draft, when it is one of the options on screen. Only this may be sent without the text
+    /// box open, because there half-typed text is easy to overlook.
+    pub fn picked(&self) -> Option<MenuOption> {
+        if self.wants_secret() {
+            return None;
+        }
+        self.options().into_iter().find(|o| o.number == self.draft)
+    }
+
     pub fn wants_secret(&self) -> bool {
         let lower = self.text.to_lowercase();
         self.phase == Phase::Asking
@@ -330,6 +339,7 @@ impl App {
         if let Some(field) = self.field.as_mut().filter(|f| f.id == FieldId::Ussd) {
             field.set(&self.ussd.draft);
         }
+        self.scroll_to_line(options[next as usize].line);
     }
 
     pub fn on_ussd(&mut self, event: UssdEvent) {

@@ -369,10 +369,9 @@ impl App {
                 match self.ussd.phase {
                     Phase::Waiting => hints.push(hint("x", "cancel", Char('x'))),
                     Phase::Asking => {
-                        let does = match self.ussd.draft.as_str() {
-                            "" => "answer".to_owned(),
-                            _ if self.ussd.wants_secret() => "send".to_owned(),
-                            draft => format!("send {}", clip(draft, 12)),
+                        let does = match self.ussd.picked() {
+                            Some(option) => format!("send {}", clip(&option.number, 12)),
+                            None => "answer".to_owned(),
                         };
                         hints.push(hint("Enter", does, Enter));
                         if has_options {

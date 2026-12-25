@@ -31,6 +31,18 @@ impl App {
         self.reply_lines().len().saturating_sub(rows)
     }
 
+    /// Scrolls the reply just enough to show this line of it.
+    pub fn scroll_to_line(&mut self, line: usize) {
+        let rows = reply_size(self.size).1 as usize;
+        let lines = self.reply_lines();
+        let first = lines.iter().position(|(_, source)| *source == line);
+        let last = lines.iter().rposition(|(_, source)| *source == line);
+        if let (Some(first), Some(last)) = (first, last) {
+            let lowest = (last + 1).saturating_sub(rows).min(first);
+            self.ussd.scroll = self.ussd.scroll.clamp(lowest, first);
+        }
+    }
+
     pub(super) fn draw_codes(&self, c: &mut Canvas) {
         let left = c.stop_x(0);
         let x = left + 3;
@@ -151,7 +163,7 @@ impl App {
         if last > 0 {
             let text = match (scroll < last, typing) {
                 (false, _) => "End of reply",
-                (true, true) => "More below",
+                (true, true) => "More below. PgDn",
                 (true, false) => "More below. j or PgDn",
             };
             c.put(x, REPLY_Y + 1 + rows as i32, text, Ink::Dim);

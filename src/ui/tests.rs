@@ -745,6 +745,10 @@ fn a_pin_is_never_shown() {
     // Also not in the box or the hints after leaving it.
     s.press(KeyCode::Esc);
     s.hides("4321");
+    // Enter first opens the box again, still hidden.
+    s.keys("\n");
+    s.sent_nothing();
+    s.hides("4321");
     s.keys("\n");
     s.sent(Command::UssdAnswer("4321".into()));
     s.hides("4321");
@@ -1119,4 +1123,43 @@ fn resizing_to_a_tiny_window_explains_itself_and_recovers() {
     s.terminal.backend_mut().resize(80, 24);
     s.draw();
     s.shows("Press * or #");
+}
+
+#[test]
+fn half_typed_answers_are_not_sent_by_accident() {
+    let mut s = Screen::signed_in();
+    s.keys("*100#");
+    s.press(KeyCode::Enter);
+    s.sent(Command::UssdSend("*100#".into()));
+    s.reply("Buy data?\n1. Yes\n2. No", true);
+    s.keys("7");
+    s.press(KeyCode::Esc);
+    s.shows("Enter answer");
+    s.press(KeyCode::Enter);
+    s.sent_nothing();
+
+    // An option that is picked, and so highlighted, does go out.
+    s.press(KeyCode::Esc);
+    s.press(KeyCode::Char('j'));
+    s.shows("Enter send 1");
+    s.press(KeyCode::Enter);
+    s.sent(Command::UssdAnswer("1".into()));
+}
+
+#[test]
+fn picking_from_a_long_menu_keeps_the_choice_in_sight() {
+    let mut s = Screen::signed_in_with(80, 24, state());
+    s.keys("*100#");
+    s.press(KeyCode::Enter);
+    let menu: Vec<_> = (1..=20).map(|n| format!("{n}. Choice {n}")).collect();
+    s.reply(&menu.join("\n"), true);
+    s.hides("Choice 20");
+    s.press(KeyCode::Up);
+    s.shows("20. Choice 20");
+    s.press(KeyCode::Down);
+    s.shows("1. Choice 1 ");
+    for n in 2..=12 {
+        s.press(KeyCode::Down);
+        s.shows(&format!("{n}. Choice {n}"));
+    }
 }
