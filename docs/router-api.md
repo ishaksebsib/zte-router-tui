@@ -22,6 +22,10 @@ No password, IMSI, phone number or MAC address belongs in this file.
 - Value types vary: `signalbar` is a number, `battery_value` is a string. Accept both.
 - **One null field makes a whole `multi_data` request fail with HTTP 500.** `ussd_data_info` does this when
   there is no reply. Never batch it with other fields.
+- Speeds (`flux_realtime_rx_thrpt`, `flux_realtime_tx_thrpt`, bytes per second) are measured between reads. The first
+  read, or several at the same moment, give 0. Polling once a second gives correct values.
+- Always 0 or empty on this firmware: `flux_realtime_rx_bytes` and `flux_realtime_tx_bytes` (session data, even after
+  hours), `user_ip_addr`, and per-client speeds in `station_list`.
 - 687 single reads at 6 in parallel took 3.5 s, so polling is cheap.
 
 ## Login

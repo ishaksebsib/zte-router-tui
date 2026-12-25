@@ -112,11 +112,9 @@ Checks that handle all three:
 
 - Save `ussd_data` before each send or reply.
 - `16` with different text: real reply.
-- `16` with the same text, more than 12 s after the previous request and well under 12 s after this one: real reply
-  that happens to be identical.
-- `16` with the same text otherwise: treat as "no reply". Never present it as fresh.
+- `16` with the same text: a real reply that happens to be identical (checking a balance twice), **unless** the flag
+  first came up 11-14 s after this request or the previous one. That is the timer: treat it as "no reply".
 - `16` with HTTP 500 from `ussd_data_info`: no reply.
-- After a failure, wait until 12 s have passed since that send before sending again.
 
 This matters most in menus: acting on an old screen could send the wrong answer. Never send a reply automatically.
 

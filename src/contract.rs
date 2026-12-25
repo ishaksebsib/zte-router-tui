@@ -209,7 +209,8 @@ pub struct RouterState {
     /// Bytes per second.
     pub down_rate: f64,
     pub up_rate: f64,
-    pub session_bytes: u64,
+    /// Data used since the router connected. Some firmware does not count it.
+    pub session_bytes: Option<u64>,
     pub session_secs: u64,
     pub month_down: u64,
     pub month_up: u64,
@@ -257,7 +258,9 @@ mod tests {
         for good in ["*100#", "*#43#", "*100*2*1#", "#31#"] {
             assert!(is_ussd_code(good), "{good}");
         }
-        for bad in ["", "#", "##", "*#", "127", "911", "*123", "123#", "*1a#", "*1 2#"] {
+        for bad in [
+            "", "#", "##", "*#", "127", "911", "*123", "123#", "*1a#", "*1 2#",
+        ] {
             assert!(!is_ussd_code(bad), "{bad}");
         }
     }
