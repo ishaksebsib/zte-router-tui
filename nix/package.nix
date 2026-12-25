@@ -37,6 +37,7 @@ rustPlatform.buildRustPackage {
   meta = {
     description = "Terminal control panel for the ZTE U30 Pro 5G router";
     homepage = "https://github.com/ishaksebsib/zte-router-tui";
+    license = lib.licenses.mit;
     mainProgram = "zte-tui";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;
   };

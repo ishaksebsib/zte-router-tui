@@ -3,6 +3,7 @@ name = "zte-tui"
 version = "0.1.0"
 description = "ZTE TUI: a terminal control panel for the ZTE U30 Pro router"
 edition = "2024"
+license = "MIT"
 
 [[bin]]
 name = "zte-tui"
